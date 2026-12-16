@@ -9,6 +9,8 @@ Usage:
   qfx_watch.py status     show what QFX reports right now, without alerting
   qfx_watch.py test       send a test Telegram + Mac notification
   qfx_watch.py reset      forget acknowledgements (start nagging again)
+  qfx_watch.py cinema 2   make cinema ID 2 (Civil Mall) your 🚨 priority
+  qfx_watch.py cinema 2 --only   ...and ignore every other cinema
 """
 import json
 import os
@@ -30,10 +32,19 @@ BOOKING_URL = "https://www.qfxcinemas.com/"
 DEFAULT_CONFIG = {
     "movie_id": "723",                    # Avengers: Doomsday on QFX
     "title_match": "doomsday",            # fallback match on title
-    "priority_cinemas": {"5": "Bhatbhateni Bhaktapur"},
+    "priority_cinemas": {},               # set with `setup` or `cinema <ID>`; empty = no favourite
+    "only_priority": False,               # True = ignore cinemas not in priority_cinemas
     "telegram_bot_token": "",             # from @BotFather
     "telegram_chat_id": "",               # filled in by `qfx_watch.py setup`
     "error_alert_after_failures": 6,      # 6 x 5 min = 30 min of API failures
+}
+
+CINEMAS = {
+    "1": "Labim Mall", "2": "Civil Mall", "3": "Chhaya Center", "4": "Durbar Cinemax",
+    "5": "Bhatbhateni Bhaktapur", "7": "Bhatbhateni Butwal", "8": "Bageshwori", "9": "Jalma",
+    "10": "One Stop Mall", "11": "Apex Mall", "12": "Cineflix", "13": "Skyline Mall",
+    "18": "Rising Mall", "19": "Trade Mall", "20": "CG Mall", "21": "City Square Mall",
+    "22": "Guna Cinema",
 }
 
 ACK_WORDS = {"ok", "okay", "ack", "got it", "gotit", "stop", "done", "yes", "👍", "✅"}
@@ -220,11 +231,15 @@ def build_message(cfg, open_cinemas, new_ids, dates, movie_title):
         title = f"🚨🚨 {' + '.join(new_prio).upper()} OPEN: {movie_title} tickets!"
     else:
         title = f"🎟️ {movie_title} booking is OPEN on QFX"
-    lines = ["⭐ Priority: " + ", ".join(prio_open) if prio_open
-             else "⭐ " + ", ".join(prio.values()) + ": not open yet"]
+    lines = []
+    if prio_open:
+        lines.append("⭐ Priority: " + ", ".join(prio_open))
+    elif prio:
+        lines.append("⭐ " + ", ".join(prio.values()) + ": not open yet")
     others = [n for c, n in open_cinemas.items() if c not in prio]
     if others:
-        lines.append(f"Also open ({len(others)}): " + ", ".join(others))
+        label = "Also open" if prio else "Open at"
+        lines.append(f"{label} ({len(others)}): " + ", ".join(others))
     if dates:
         lines.append("Dates: " + ", ".join(dates))
     lines.append(f"Book: {BOOKING_URL}")
@@ -271,6 +286,13 @@ def cmd_run(cfg):
         save_json(STATE_PATH, state)
         return
 
+    if cfg.get("only_priority"):
+        open_cinemas = {c: n for c, n in open_cinemas.items() if c in cfg["priority_cinemas"]}
+        if not open_cinemas:
+            log("Open elsewhere, but not at your priority cinema yet")
+            save_json(STATE_PATH, state)
+            return
+
     acked = set(state.get("acked", []))
     new_ids = [c for c in open_cinemas if c not in acked]
     if not new_ids:
@@ -307,13 +329,27 @@ def cmd_setup(cfg):
     for k in ("whatsapp_phone", "callmebot_apikey"):
         cfg_file.pop(k, None)
     cfg_file.update({"telegram_bot_token": token, "telegram_chat_id": str(chat["id"])})
+
+    print("\nWhich QFX is your favourite? It gets the 🚨 alert. (Change it later with `cinema <ID>`.)")
+    for i, n in CINEMAS.items():
+        print(f"  {i:>2}  {n}")
+    pick = input("Cinema ID (Enter = no favourite, treat all the same): ").strip()
+    while pick and pick not in CINEMAS:
+        pick = input("Not a valid ID, try again (or Enter to skip): ").strip()
+    cfg_file["priority_cinemas"] = {pick: CINEMAS[pick]} if pick else {}
+    cfg_file["only_priority"] = bool(pick) and input(
+        "Only alert for this cinema and ignore the rest? (y/N): ").strip().lower().startswith("y")
+    cfg["priority_cinemas"] = cfg_file["priority_cinemas"]
+
     save_json(CONFIG_PATH, cfg_file)
     os.chmod(CONFIG_PATH, 0o600)
     save_json(STATE_PATH, state)
     cfg.update(cfg_file)
     print(f"Connected to {chat.get('first_name', 'you')}. Sending a test message...")
+    fav = ", ".join(cfg["priority_cinemas"].values())
     telegram(cfg, "✅ QFX watcher connected! I'll ping you here the moment "
-                  "Avengers: Doomsday booking opens on QFX (Bhatbhateni Bhaktapur flagged 🚨).")
+                  "Avengers: Doomsday booking opens on QFX"
+                  + (f" ({fav} flagged 🚨)." if fav else "."))
 
 
 def cmd_ack(cfg):
@@ -329,6 +365,24 @@ def cmd_ack(cfg):
     ack_cinemas(state, open_cinemas)
     save_json(STATE_PATH, state)
     print("You'll only be alerted again if booking opens at a cinema not listed above.")
+
+
+def cmd_cinema(args):
+    ids = [a for a in args if not a.startswith("--")]
+    if not ids or any(i not in CINEMAS for i in ids):
+        print("Usage: qfx_watch.py cinema <ID> [<ID> ...] [--only]\n")
+        for i, n in CINEMAS.items():
+            print(f"  {i:>2}  {n}")
+        sys.exit(2)
+    cfg_file = load_json(CONFIG_PATH, {})
+    cfg_file["priority_cinemas"] = {i: CINEMAS[i] for i in ids}
+    cfg_file["only_priority"] = "--only" in args
+    save_json(CONFIG_PATH, cfg_file)
+    names = ", ".join(CINEMAS[i] for i in ids)
+    if cfg_file["only_priority"]:
+        print(f"Priority: {names}. You'll ONLY be alerted for these.")
+    else:
+        print(f"Priority: {names} (🚨). You'll still hear about other QFX cinemas too.")
 
 
 def cmd_status(cfg):
@@ -360,6 +414,8 @@ def main():
     elif cmd == "test":
         alert(cfg, "✅ QFX watcher test",
               "If you see this, alerts work. Watching Avengers: Doomsday.", ack_button=True)
+    elif cmd == "cinema":
+        cmd_cinema(sys.argv[2:])
     elif cmd == "reset":
         state = load_json(STATE_PATH, {})
         state["acked"] = []

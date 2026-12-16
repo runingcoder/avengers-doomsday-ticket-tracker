@@ -30,7 +30,7 @@ All you need is **Telegram** and **Python 3** (it works on any computer).
    python3 qfx_watch.py setup
    ```
 3. Paste the token when it asks, then open your new bot in Telegram and press **START**.
-   You'll get a "connected" message.
+   It then asks for your **favourite QFX** (e.g. `2` for Civil Mall), and you get a "connected" message.
 4. Make it check every 5 minutes with one command from [Run it every 5 minutes](#run-it-every-5-minutes) below.
 
 > **Using an AI coding agent** (Claude Code, Cursor, etc.)? Just ask it to read this README and
@@ -92,26 +92,32 @@ in this repo.
 | `qfx_watch.py test` | Send a test Telegram alert |
 | `qfx_watch.py ack` | Acknowledge from the terminal (same as tapping "Got it") |
 | `qfx_watch.py reset` | Forget acknowledgements and start reminding again |
+| `qfx_watch.py cinema <ID> [--only]` | Choose your favourite cinema (see below) |
 
 To acknowledge, tap **✅ Got it** on the alert, or reply `ok` to the bot. Acknowledgement takes effect at the next check (within 5 minutes).
 
-## Watching a different movie or cinema
+## Choosing your cinema
 
-Edit `~/.qfx-watch/config.json`. Any key here overrides the default:
+`setup` asks for your favourite QFX, but you can change it any time:
 
-```json
-{
-  "telegram_bot_token": "...",
-  "telegram_chat_id": "...",
-  "movie_id": "723",
-  "title_match": "doomsday",
-  "priority_cinemas": { "5": "Bhatbhateni Bhaktapur" }
-}
+```bash
+python3 qfx_watch.py cinema 2           # Civil Mall gets the 🚨 alert; other cinemas still ping you
+python3 qfx_watch.py cinema 2 --only    # ONLY Civil Mall; ignore every other cinema
+python3 qfx_watch.py cinema 2 5         # more than one favourite (Civil Mall + Bhatbhateni Bhaktapur)
+python3 qfx_watch.py cinema             # list all cinema IDs
 ```
 
-- `title_match` is a case-insensitive part of the movie title. It's the easiest field to change.
-  Use a `movie_id` that matches nothing (like `"0"`) if you only want to match by title.
-- `priority_cinemas` are flagged with 🚨 in the alert. You'll still be alerted for every QFX cinema.
+With no favourite set, you're alerted for every QFX the same way.
+
+## Watching a different movie
+
+Edit `~/.qfx-watch/config.json` and add `title_match`, a case-insensitive part of the movie title:
+
+```json
+{ "movie_id": "0", "title_match": "jumanji" }
+```
+
+Setting `movie_id` to `"0"` turns off the built-in Doomsday ID so only the title is matched.
 
 QFX cinema IDs:
 
