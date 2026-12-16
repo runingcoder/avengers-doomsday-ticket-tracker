@@ -18,6 +18,24 @@ Book: https://www.qfxcinemas.com/
 [ ✅ Got it, stop reminding ]  [ 🎟️ Open QFX ]
 ```
 
+## TL;DR
+
+You need a Mac and Telegram.
+
+1. In Telegram, search for **@BotFather**, send `/newbot`, and pick a name. It gives you a **token**.
+2. In the Mac Terminal, run:
+   ```bash
+   git clone https://github.com/runingcoder/avengers-doomsday-ticket-tracker.git
+   cd avengers-doomsday-ticket-tracker
+   ./install.sh
+   ```
+3. Paste the token when it asks, then open your new bot in Telegram and press **START**.
+
+That's it. You'll get a "connected" message, and it starts watching.
+
+> **Using an AI coding agent** (Claude Code, Cursor, etc.)? Just ask it to read this README and
+> set it up for you. You'll still need to create the bot and paste the token yourself.
+
 ## How it works
 
 - Reads the same JSON that qfxcinemas.com uses for its **Now Showing** and **Coming Soon** lists.
