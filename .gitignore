@@ -1,0 +1,11 @@
+# Secrets and local state (the watcher keeps these in ~/.qfx-watch, but just in case)
+config.json
+state.json
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store

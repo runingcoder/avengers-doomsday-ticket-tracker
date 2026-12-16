@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Watch QFX Cinemas for Avengers: Doomsday ticket booking and nag until acknowledged.
+
+Usage:
+  qfx_watch.py            run one check (launchd runs this every 5 minutes)
+  qfx_watch.py setup      connect your Telegram bot (asks for the @BotFather token)
+  qfx_watch.py ack        acknowledge the cinemas that are open right now
+                          (or tap "Got it" / reply "ok" to the Telegram alert)
+  qfx_watch.py status     show what QFX reports right now, without alerting
+  qfx_watch.py test       send a test Telegram + Mac notification
+  qfx_watch.py reset      forget acknowledgements (start nagging again)
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime
+
+HOME = os.path.expanduser("~/.qfx-watch")
+CONFIG_PATH = os.path.join(HOME, "config.json")
+STATE_PATH = os.path.join(HOME, "state.json")
+
+API = "https://website-api.qfxcinemas.com/api/v3/external"
+BOOKING_URL = "https://www.qfxcinemas.com/"
+
+DEFAULT_CONFIG = {
+    "movie_id": "723",                    # Avengers: Doomsday on QFX
+    "title_match": "doomsday",            # fallback match on title
+    "priority_cinemas": {"5": "Bhatbhateni Bhaktapur"},
+    "telegram_bot_token": "",             # from @BotFather
+    "telegram_chat_id": "",               # filled in by `qfx_watch.py setup`
+    "error_alert_after_failures": 6,      # 6 x 5 min = 30 min of API failures
+}
+
+ACK_WORDS = {"ok", "okay", "ack", "got it", "gotit", "stop", "done", "yes", "👍", "✅"}
+
+
+def log(msg):
+    print(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}", flush=True)
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def save_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(load_json(CONFIG_PATH, {}))
+    return cfg
+
+
+# ---------------------------------------------------------------- QFX
+
+def get_json(url):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Macintosh) qfx-watch",
+        "Accept": "application/json",
+        "Origin": "https://www.qfxcinemas.com",
+        "Referer": "https://www.qfxcinemas.com/",
+    })
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def is_target(movie, cfg):
+    return (str(movie.get("movie_id")) == cfg["movie_id"]
+            or cfg["title_match"] in str(movie.get("movie_title", "")).lower())
+
+
+def parse_cinemas(movie):
+    """available_cinemas looks like 'Apex Mall|Apex Mall|11,Bageshwori|Bageshwori|8,...'"""
+    out = {}
+    for part in str(movie.get("available_cinemas") or "").split(","):
+        bits = part.split("|")
+        if len(bits) >= 3 and bits[-1].strip():
+            out[bits[-1].strip()] = bits[0].strip()
+    for cid in str(movie.get("cine_ids") or "").split(","):
+        cid = cid.strip()
+        if cid and cid not in out:
+            out[cid] = f"Cinema #{cid}"
+    return out
+
+
+def check(cfg):
+    """Return (open_cinemas {id: name}, dates [..], title) — empty dict if not bookable yet."""
+    now = get_json(f"{API}/now-showing-movies")
+    if not now.get("status"):
+        raise RuntimeError(f"now-showing API returned status=false: {now.get('message')}")
+    hit = next((m for m in now["Records"]["data"] if is_target(m, cfg)), None)
+    if hit:
+        dates = [d for d in str(hit.get("available_dates") or "").split(",") if d]
+        return parse_cinemas(hit), dates, hit.get("movie_title", "Avengers: Doomsday")
+
+    # Not in now-showing; check coming-soon's show counter as a second signal.
+    soon = get_json(f"{API}/coming-soon-movies?limit=1000&currentPage=1&rtk=true")
+    if not soon.get("status"):
+        raise RuntimeError(f"coming-soon API returned status=false: {soon.get('message')}")
+    for m in soon["Records"]["data"]:
+        if is_target(m, cfg):
+            try:
+                count = int(m.get("now_showing_count") or 0)
+            except ValueError:
+                count = 0
+            if count > 0:
+                return {"?": "Unknown cinema (shows appeared)"}, [], m.get("movie_title")
+            return {}, [], m.get("movie_title")
+    log("Warning: movie not found in now-showing or coming-soon lists")
+    return {}, [], "Avengers: Doomsday"
+
+
+# ---------------------------------------------------------------- notifications
+
+def mac_notify(title, body):
+    def q(s):  # AppleScript string literal (no \u escapes, unlike json.dumps)
+        return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    script = f'display notification {q(body)} with title {q(title)} sound name "Glass"'
+    subprocess.run(["osascript", "-e", script], check=False)
+
+
+def tg(cfg, method, **params):
+    token = cfg.get("telegram_bot_token")
+    if not token:
+        raise RuntimeError("telegram_bot_token not set")
+    data = urllib.parse.urlencode(
+        {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in params.items()}
+    ).encode()
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    try:
+        with urllib.request.urlopen(url, data=data, timeout=40) as r:
+            res = json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        res = json.loads(e.read().decode("utf-8", "replace") or "{}")
+    if not res.get("ok"):
+        raise RuntimeError(f"Telegram {method}: {res.get('description', res)}")
+    return res["result"]
+
+
+def telegram_ready(cfg):
+    return bool(cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"))
+
+
+def telegram(cfg, text, ack_button=False):
+    if not telegram_ready(cfg):
+        log("Telegram not configured: run `python3 ~/.qfx-watch/qfx_watch.py setup`")
+        return False
+    params = {"chat_id": cfg["telegram_chat_id"], "text": text,
+              "disable_web_page_preview": "true"}
+    if ack_button:
+        params["reply_markup"] = {"inline_keyboard": [[
+            {"text": "✅ Got it, stop reminding", "callback_data": "ack"},
+            {"text": "🎟️ Open QFX", "url": BOOKING_URL},
+        ]]}
+    try:
+        tg(cfg, "sendMessage", **params)
+        log("Telegram sent")
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"Telegram failed: {e}")
+        return False
+
+
+def telegram_ack_requested(cfg, state):
+    """Read new bot updates; True if the user tapped 'Got it' or replied an ack word."""
+    if not telegram_ready(cfg):
+        return False
+    try:
+        updates = tg(cfg, "getUpdates", offset=state.get("tg_offset", 0), timeout=0)
+    except Exception as e:  # noqa: BLE001
+        log(f"Telegram getUpdates failed: {e}")
+        return False
+    want = False
+    me = str(cfg["telegram_chat_id"])
+    for u in updates:
+        state["tg_offset"] = u["update_id"] + 1
+        cb = u.get("callback_query")
+        if cb and str(cb.get("message", {}).get("chat", {}).get("id")) == me:
+            want = want or cb.get("data") == "ack"
+            try:
+                tg(cfg, "answerCallbackQuery", callback_query_id=cb["id"], text="Acknowledged ✅")
+            except Exception:  # noqa: BLE001
+                pass
+        msg = u.get("message") or {}
+        if str(msg.get("chat", {}).get("id")) == me:
+            want = want or str(msg.get("text", "")).strip().lower() in ACK_WORDS
+    return want
+
+
+def alert(cfg, title, body, ack_button=False):
+    mac_notify(title, body)
+    telegram(cfg, f"{title}\n\n{body}", ack_button=ack_button)
+
+
+def build_message(cfg, open_cinemas, new_ids, dates, movie_title):
+    prio = cfg["priority_cinemas"]
+    prio_open = [open_cinemas[c] for c in open_cinemas if c in prio]
+    new_prio = [open_cinemas[c] for c in new_ids if c in prio]
+    if new_prio:
+        title = f"🚨🚨 {' + '.join(new_prio).upper()} OPEN: {movie_title} tickets!"
+    else:
+        title = f"🎟️ {movie_title} booking is OPEN on QFX"
+    lines = ["⭐ Priority: " + ", ".join(prio_open) if prio_open
+             else "⭐ " + ", ".join(prio.values()) + ": not open yet"]
+    others = [n for c, n in open_cinemas.items() if c not in prio]
+    if others:
+        lines.append(f"Also open ({len(others)}): " + ", ".join(others))
+    if dates:
+        lines.append("Dates: " + ", ".join(dates))
+    lines.append(f"Book: {BOOKING_URL}")
+    lines.append('Repeats every 5 min until you tap "Got it" (or reply "ok").')
+    return title, "\n".join(lines)
+
+
+def ack_cinemas(state, open_cinemas):
+    state["acked"] = sorted(set(state.get("acked", [])) | set(open_cinemas))
+    log("Acknowledged: " + ", ".join(open_cinemas.values()))
+
+
+# ---------------------------------------------------------------- commands
+
+def cmd_run(cfg):
+    state = load_json(STATE_PATH, {"acked": [], "failures": 0, "error_alerted": False})
+    ack_wanted = telegram_ack_requested(cfg, state)
+    try:
+        open_cinemas, dates, title = check(cfg)
+    except Exception as e:  # noqa: BLE001
+        state["failures"] = state.get("failures", 0) + 1
+        log(f"Check failed ({state['failures']} in a row): {e}")
+        if state["failures"] >= cfg["error_alert_after_failures"] and not state.get("error_alerted"):
+            alert(cfg, "⚠️ QFX watcher can't reach QFX",
+                  f"{state['failures']} checks failed in a row. Last error: {e}\n"
+                  f"Check manually: {BOOKING_URL}")
+            state["error_alerted"] = True
+        save_json(STATE_PATH, state)
+        return
+    state["failures"], state["error_alerted"] = 0, False
+    state["last_open"] = open_cinemas
+    state["last_check"] = datetime.now().isoformat(timespec="seconds")
+
+    if ack_wanted:
+        if open_cinemas:
+            ack_cinemas(state, open_cinemas)
+            telegram(cfg, "✅ Acknowledged: " + ", ".join(open_cinemas.values())
+                     + "\nI'll only ping you again if a new cinema opens. Enjoy! 🍿")
+        else:
+            telegram(cfg, "Nothing is open yet, still watching every 5 minutes. 👀")
+
+    if not open_cinemas:
+        log(f"{title}: not bookable yet")
+        save_json(STATE_PATH, state)
+        return
+
+    acked = set(state.get("acked", []))
+    new_ids = [c for c in open_cinemas if c not in acked]
+    if not new_ids:
+        log(f"Open at {len(open_cinemas)} cinemas, all acknowledged — staying quiet")
+        save_json(STATE_PATH, state)
+        return
+
+    t, body = build_message(cfg, open_cinemas, new_ids, dates, title)
+    log(f"ALERT: {t} | unacknowledged: {[open_cinemas[c] for c in new_ids]}")
+    alert(cfg, t, body, ack_button=True)
+    save_json(STATE_PATH, state)
+
+
+def cmd_setup(cfg):
+    cfg_file = load_json(CONFIG_PATH, {})
+    token = input("Paste your bot token from @BotFather: ").strip()
+    cfg["telegram_bot_token"] = token
+    me = tg(cfg, "getMe")
+    print(f"Token OK: bot @{me['username']}")
+    print(f"Now open Telegram, search @{me['username']}, press START (or send any message).")
+    print("Waiting up to 3 minutes...")
+    state = load_json(STATE_PATH, {})
+    deadline = time.time() + 180
+    chat = None
+    while time.time() < deadline and not chat:
+        for u in tg(cfg, "getUpdates", offset=state.get("tg_offset", 0), timeout=20):
+            state["tg_offset"] = u["update_id"] + 1
+            m = u.get("message")
+            if m and m.get("chat", {}).get("type") == "private":
+                chat = m["chat"]
+    if not chat:
+        print("Didn't see a message. Run setup again after messaging the bot.")
+        sys.exit(1)
+    for k in ("whatsapp_phone", "callmebot_apikey"):
+        cfg_file.pop(k, None)
+    cfg_file.update({"telegram_bot_token": token, "telegram_chat_id": str(chat["id"])})
+    save_json(CONFIG_PATH, cfg_file)
+    os.chmod(CONFIG_PATH, 0o600)
+    save_json(STATE_PATH, state)
+    cfg.update(cfg_file)
+    print(f"Connected to {chat.get('first_name', 'you')}. Sending a test message...")
+    telegram(cfg, "✅ QFX watcher connected! I'll ping you here the moment "
+                  "Avengers: Doomsday booking opens on QFX (Bhatbhateni Bhaktapur flagged 🚨).")
+
+
+def cmd_ack(cfg):
+    state = load_json(STATE_PATH, {"acked": []})
+    try:
+        open_cinemas, _, _ = check(cfg)
+    except Exception as e:  # noqa: BLE001
+        log(f"Couldn't reach QFX ({e}); acknowledging last seen cinemas instead")
+        open_cinemas = state.get("last_open", {})
+    if not open_cinemas:
+        print("Nothing is open yet, so there is nothing to acknowledge. Still watching.")
+        return
+    ack_cinemas(state, open_cinemas)
+    save_json(STATE_PATH, state)
+    print("You'll only be alerted again if booking opens at a cinema not listed above.")
+
+
+def cmd_status(cfg):
+    open_cinemas, dates, title = check(cfg)
+    state = load_json(STATE_PATH, {})
+    print(f"{title}: {'OPEN' if open_cinemas else 'not bookable yet'}")
+    for c, n in open_cinemas.items():
+        star = "⭐" if c in cfg["priority_cinemas"] else "  "
+        ack = "(acked)" if c in state.get("acked", []) else ""
+        print(f"  {star} {n} {ack}")
+    if dates:
+        print("  Dates:", ", ".join(dates))
+    print("Telegram:", "connected" if telegram_ready(cfg) else "NOT set up (run: setup)")
+    print("Last scheduled check:", state.get("last_check", "never"))
+
+
+def main():
+    os.makedirs(HOME, exist_ok=True)
+    cfg = load_config()
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "run":
+        cmd_run(cfg)
+    elif cmd == "setup":
+        cmd_setup(cfg)
+    elif cmd == "ack":
+        cmd_ack(cfg)
+    elif cmd == "status":
+        cmd_status(cfg)
+    elif cmd == "test":
+        alert(cfg, "✅ QFX watcher test",
+              "If you see this, alerts work. Watching Avengers: Doomsday.", ack_button=True)
+    elif cmd == "reset":
+        state = load_json(STATE_PATH, {})
+        state["acked"] = []
+        save_json(STATE_PATH, state)
+        print("Acknowledgements cleared.")
+    else:
+        print(__doc__)
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
