@@ -196,11 +196,23 @@ def telegram_ready(cfg):
     return bool(cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"))
 
 
-def telegram(cfg, text, ack_button=False, markup=None):
+def targets(cfg):
+    """Where alerts go: the alert chat (e.g. a group) plus the owner's private chat."""
+    out = [str(cfg["telegram_chat_id"])]
+    owner = owner_id(cfg)
+    if owner and owner not in out:
+        out.append(owner)
+    return out
+
+
+def telegram(cfg, text, ack_button=False, markup=None, to=None):
+    """Send to one chat (`to`), or to every alert target when `to` is None."""
     if not telegram_ready(cfg):
         log("Telegram not configured: run `python3 ~/.qfx-watch/qfx_watch.py setup`")
         return False
-    params = {"chat_id": cfg["telegram_chat_id"], "text": text,
+    if to is None:
+        return all([telegram(cfg, text, ack_button, markup, to=t) for t in targets(cfg)])
+    params = {"chat_id": to, "text": text,
               "disable_web_page_preview": "true"}
     if ack_button:
         params["reply_markup"] = {"inline_keyboard": [[
@@ -352,7 +364,8 @@ def process_telegram(cfg, state, wait=0):
         state["tg_offset"] = u["update_id"] + 1
         me = str(cfg["telegram_chat_id"])
         cb = u.get("callback_query")
-        if cb and str(cb.get("message", {}).get("chat", {}).get("id")) == me:
+        allowed = targets(cfg)
+        if cb and str(cb.get("message", {}).get("chat", {}).get("id")) in allowed:
             want = handle_callback(cfg, cb) or want
         msg = u.get("message") or {}
         chat_id = str(msg.get("chat", {}).get("id"))
@@ -365,7 +378,8 @@ def process_telegram(cfg, state, wait=0):
                 where = msg["chat"].get("title") or "this chat"
                 log(f"Alerts moved to {where} ({chat_id})")
                 telegram(cfg, f"✅ Alerts for Avengers: Doomsday will now come to {where}.\n"
-                              "Anyone here can use /cinema, /status and the \"Got it\" button.")
+                              "Anyone here can use /cinema, /status and the \"Got it\" button.",
+                         to=chat_id)
             else:
                 try:
                     tg(cfg, "sendMessage", chat_id=chat_id,
@@ -373,19 +387,19 @@ def process_telegram(cfg, state, wait=0):
                 except Exception:  # noqa: BLE001
                     pass
             continue
-        if chat_id != me:
+        if chat_id not in allowed:
             continue
-        if msg.get("migrate_to_chat_id"):           # group upgraded to supergroup: new ID
+        if chat_id == me and msg.get("migrate_to_chat_id"):           # group upgraded to supergroup: new ID
             update_config(cfg, telegram_chat_id=str(msg["migrate_to_chat_id"]))
             log(f"Group moved to new ID {msg['migrate_to_chat_id']}")
             continue
         if cmd == "/cinema":
             t, markup = cinema_menu(cfg)
-            telegram(cfg, t, markup=markup)
+            telegram(cfg, t, markup=markup, to=chat_id)
         elif cmd == "/status":
-            telegram(cfg, status_text(cfg, state))
+            telegram(cfg, status_text(cfg, state), to=chat_id)
         elif cmd in ("/help", "/start"):
-            telegram(cfg, HELP_TEXT)
+            telegram(cfg, HELP_TEXT, to=chat_id)
         elif text.lower() in ACK_WORDS:
             want = True
     return want
