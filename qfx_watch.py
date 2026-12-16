@@ -126,10 +126,17 @@ def check(cfg):
 # ---------------------------------------------------------------- notifications
 
 def mac_notify(title, body):
+    """Desktop notification on macOS; silently skipped elsewhere (Telegram still sends)."""
+    if sys.platform != "darwin":
+        return
+
     def q(s):  # AppleScript string literal (no \u escapes, unlike json.dumps)
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
     script = f'display notification {q(body)} with title {q(title)} sound name "Glass"'
-    subprocess.run(["osascript", "-e", script], check=False)
+    try:
+        subprocess.run(["osascript", "-e", script], check=False, timeout=15)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"Mac notification failed: {e}")
 
 
 def tg(cfg, method, **params):

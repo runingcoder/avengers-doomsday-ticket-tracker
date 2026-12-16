@@ -20,18 +20,18 @@ Book: https://www.qfxcinemas.com/
 
 ## TL;DR
 
-You need a Mac and Telegram.
+All you need is **Telegram** and **Python 3** (it works on any computer).
 
 1. In Telegram, search for **@BotFather**, send `/newbot`, and pick a name. It gives you a **token**.
-2. In the Mac Terminal, run:
+2. Download this repo and connect your bot:
    ```bash
    git clone https://github.com/runingcoder/avengers-doomsday-ticket-tracker.git
    cd avengers-doomsday-ticket-tracker
-   ./install.sh
+   python3 qfx_watch.py setup
    ```
 3. Paste the token when it asks, then open your new bot in Telegram and press **START**.
-
-That's it. You'll get a "connected" message, and it starts watching.
+   You'll get a "connected" message.
+4. Make it check every 5 minutes with one command from [Run it every 5 minutes](#run-it-every-5-minutes) below.
 
 > **Using an AI coding agent** (Claude Code, Cursor, etc.)? Just ask it to read this README and
 > set it up for you. You'll still need to create the bot and paste the token yourself.
@@ -41,7 +41,7 @@ That's it. You'll get a "connected" message, and it starts watching.
 - Reads the same JSON that qfxcinemas.com uses for its **Now Showing** and **Coming Soon** lists.
 - A movie counts as "booking open" when it shows up in Now Showing with show dates
   (or its show count goes above zero in Coming Soon).
-- Alerts go to **Telegram** (through your own bot) and to a **macOS notification**.
+- Alerts go to **Telegram** through your own bot.
 - It repeats every 5 minutes until you acknowledge. After that it only pings again if booking
   opens at a cinema you haven't acknowledged yet.
 - If QFX can't be reached for 30 minutes, you get one warning so it can't fail silently.
@@ -49,38 +49,38 @@ That's it. You'll get a "connected" message, and it starts watching.
 
 ## Requirements
 
-- macOS (it uses `launchd` for scheduling and `osascript` for notifications)
-- Python 3.8+
+- Python 3.8+ (on Windows, the command may be `python` or `py` instead of `python3`)
 - A Telegram account
+- A computer that's on. It only checks while the computer is awake.
 
-## Setup
+## Run it every 5 minutes
 
-**1. Create a Telegram bot** (about 1 minute)
+Run this from inside the repo folder, after `setup` has connected your bot. Tip: clone the repo
+into your home folder rather than Desktop or Documents, which some systems block scheduled jobs from reading.
 
-In Telegram, message [@BotFather](https://t.me/BotFather), send `/newbot`, pick a name, and copy
-the **token** it gives you (looks like `123456789:AA...`).
-
-**2. Install**
-
-```bash
-git clone https://github.com/runingcoder/avengers-doomsday-ticket-tracker.git
-cd avengers-doomsday-ticket-tracker
-./install.sh
-```
-
-The installer copies the script to `~/.qfx-watch/`, asks for your bot token, and waits while you
-open your bot in Telegram and press **START**. You'll get a "connected" message, and the watcher
-starts checking every 5 minutes.
-
-> Why `~/.qfx-watch`? macOS often blocks background jobs from reading `~/Desktop` and `~/Documents`,
-> so the scheduled job runs a copy from your home folder.
-
-**3. Test it**
+**macOS / Linux** (cron)
 
 ```bash
-python3 ~/.qfx-watch/qfx_watch.py test     # sends a test alert
-python3 ~/.qfx-watch/qfx_watch.py status   # what QFX shows right now
+(crontab -l 2>/dev/null; echo "*/5 * * * * python3 $PWD/qfx_watch.py >> $HOME/.qfx-watch/watch.log 2>&1") | crontab -
 ```
+
+**Windows** (Task Scheduler, in Command Prompt)
+
+```bat
+schtasks /Create /SC MINUTE /MO 5 /TN "QFX Doomsday Watch" /TR "pythonw \"%CD%\qfx_watch.py\""
+```
+
+`pythonw` runs it without popping up a window every 5 minutes.
+
+**Test it** (any system)
+
+```bash
+python3 qfx_watch.py test     # sends a test alert to Telegram
+python3 qfx_watch.py status   # what QFX shows right now
+```
+
+Your bot token and settings are saved in a `.qfx-watch` folder in your home directory, never
+in this repo.
 
 ## Commands
 
@@ -89,12 +89,11 @@ python3 ~/.qfx-watch/qfx_watch.py status   # what QFX shows right now
 | `qfx_watch.py` | One check (this is what runs every 5 minutes) |
 | `qfx_watch.py setup` | Connect or reconnect your Telegram bot |
 | `qfx_watch.py status` | Show whether booking is open and where |
-| `qfx_watch.py test` | Send a test Telegram + Mac notification |
+| `qfx_watch.py test` | Send a test Telegram alert |
 | `qfx_watch.py ack` | Acknowledge from the terminal (same as tapping "Got it") |
 | `qfx_watch.py reset` | Forget acknowledgements and start reminding again |
 
-To acknowledge, tap **✅ Got it** on the alert, reply `ok` to the bot, or double-click
-`ack.command`. Acknowledgement takes effect at the next check (within 5 minutes).
+To acknowledge, tap **✅ Got it** on the alert, or reply `ok` to the bot. Acknowledgement takes effect at the next check (within 5 minutes).
 
 ## Watching a different movie or cinema
 
@@ -130,13 +129,14 @@ QFX cinema IDs:
 
 ## Logs and uninstalling
 
-- Log: `~/.qfx-watch/watch.log`
-- Stop and remove the scheduled job: `./uninstall.sh` (this keeps `~/.qfx-watch`; delete that folder to remove everything)
+- The log is `~/.qfx-watch/watch.log` (macOS / Linux).
+- **macOS / Linux:** stop it with `crontab -e` and delete the `qfx_watch.py` line.
+- **Windows:** stop it with `schtasks /Delete /TN "QFX Doomsday Watch" /F`.
+- To remove everything, also delete the `.qfx-watch` folder in your home directory.
 
 ## Notes
 
-- **It only runs while your Mac is awake.** `launchd` runs a check right after the Mac wakes, but
-  nothing happens while the lid is closed.
+- **It only runs while your computer is awake.** Nothing happens while the lid is closed.
 - **Be gentle with QFX.** This reads QFX's website API, which isn't officially documented. Please
   don't check more often than every few minutes.
 - **Keep your bot token private.** It lives only in `~/.qfx-watch/config.json` and is never part
