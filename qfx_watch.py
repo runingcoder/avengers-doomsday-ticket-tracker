@@ -24,7 +24,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime
 
-HOME = os.path.expanduser("~/.qfx-watch")
+HOME = os.environ.get("QFX_WATCH_HOME") or os.path.expanduser("~/.qfx-watch")
 CONFIG_PATH = os.path.join(HOME, "config.json")
 STATE_PATH = os.path.join(HOME, "state.json")
 
@@ -72,8 +72,28 @@ def save_json(path, data):
     os.replace(tmp, path)
 
 
+def env_config():
+    """Settings from environment variables (for servers like Railway). config.json still wins,
+    so changes made with /cinema or /watchhere stick while the process is up."""
+    env, out = os.environ, {}
+    for key, name in (("telegram_bot_token", "TELEGRAM_BOT_TOKEN"),
+                      ("telegram_chat_id", "TELEGRAM_CHAT_ID"),
+                      ("owner_id", "TELEGRAM_OWNER_ID"),
+                      ("movie_id", "QFX_MOVIE_ID"),
+                      ("title_match", "QFX_TITLE_MATCH")):
+        if env.get(name):
+            out[key] = env[name].strip()
+    if env.get("QFX_CINEMAS"):                       # e.g. "5,2"
+        ids = [i.strip() for i in env["QFX_CINEMAS"].split(",") if i.strip() in CINEMAS]
+        out["priority_cinemas"] = {i: CINEMAS[i] for i in ids}
+    if env.get("QFX_ONLY_FAVOURITES"):
+        out["only_priority"] = env["QFX_ONLY_FAVOURITES"].strip().lower() in ("1", "true", "yes")
+    return out
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
+    cfg.update(env_config())
     cfg.update(load_json(CONFIG_PATH, {}))
     return cfg
 
@@ -201,12 +221,14 @@ def telegram(cfg, text, ack_button=False, markup=None):
 BOT_COMMANDS = [
     {"command": "cinema", "description": "Choose your favourite QFX cinema"},
     {"command": "status", "description": "Is booking open right now?"},
+    {"command": "watchhere", "description": "Send alerts to this chat (owner only)"},
     {"command": "help", "description": "What this bot does"},
 ]
 HELP_TEXT = (
     "🎟️ I watch QFX and ping you the moment Avengers: Doomsday booking opens.\n\n"
     "/cinema - pick your favourite QFX (it gets the 🚨 alert)\n"
-    "/status - is booking open right now?\n\n"
+    "/status - is booking open right now?\n"
+    "/watchhere - send alerts to this chat, e.g. a group (only the owner can do this)\n\n"
     "When an alert comes, tap \"Got it\" (or reply \"ok\") to stop the reminders."
 )
 
@@ -301,14 +323,22 @@ def handle_callback(cfg, cb):
     return data == "ack"
 
 
+def owner_id(cfg):
+    """The Telegram user who ran setup. Older configs: the private chat ID is the user ID."""
+    oid = str(cfg.get("owner_id") or "")
+    if not oid and not str(cfg.get("telegram_chat_id", "")).startswith("-"):
+        oid = str(cfg.get("telegram_chat_id", ""))
+    return oid
+
+
 def process_telegram(cfg, state, wait=0):
     """Answer bot commands and buttons. Returns True if the user acknowledged an alert."""
     if not telegram_ready(cfg):
         return False
-    if state.get("menu_version") != 1:
+    if state.get("menu_version") != 2:
         try:
             tg(cfg, "setMyCommands", commands=BOT_COMMANDS)
-            state["menu_version"] = 1
+            state["menu_version"] = 2
         except Exception as e:  # noqa: BLE001
             log(f"Couldn't set bot menu: {e}")
     try:
@@ -317,17 +347,38 @@ def process_telegram(cfg, state, wait=0):
         log(f"Telegram getUpdates failed: {e}")
         return False
     want = False
-    me = str(cfg["telegram_chat_id"])
+    owner = owner_id(cfg)
     for u in updates:
         state["tg_offset"] = u["update_id"] + 1
+        me = str(cfg["telegram_chat_id"])
         cb = u.get("callback_query")
         if cb and str(cb.get("message", {}).get("chat", {}).get("id")) == me:
             want = handle_callback(cfg, cb) or want
         msg = u.get("message") or {}
-        if str(msg.get("chat", {}).get("id")) != me:
-            continue
+        chat_id = str(msg.get("chat", {}).get("id"))
         text = str(msg.get("text", "")).strip()
         cmd = text.split()[0].split("@")[0].lower() if text else ""
+
+        if cmd == "/watchhere" and msg:
+            if str(msg.get("from", {}).get("id")) == owner:
+                update_config(cfg, telegram_chat_id=chat_id, owner_id=owner)
+                where = msg["chat"].get("title") or "this chat"
+                log(f"Alerts moved to {where} ({chat_id})")
+                telegram(cfg, f"✅ Alerts for Avengers: Doomsday will now come to {where}.\n"
+                              "Anyone here can use /cinema, /status and the \"Got it\" button.")
+            else:
+                try:
+                    tg(cfg, "sendMessage", chat_id=chat_id,
+                       text="Only the person who set up this bot can move alerts here.")
+                except Exception:  # noqa: BLE001
+                    pass
+            continue
+        if chat_id != me:
+            continue
+        if msg.get("migrate_to_chat_id"):           # group upgraded to supergroup: new ID
+            update_config(cfg, telegram_chat_id=str(msg["migrate_to_chat_id"]))
+            log(f"Group moved to new ID {msg['migrate_to_chat_id']}")
+            continue
         if cmd == "/cinema":
             t, markup = cinema_menu(cfg)
             telegram(cfg, t, markup=markup)
@@ -482,7 +533,8 @@ def cmd_setup(cfg):
         sys.exit(1)
     for k in ("whatsapp_phone", "callmebot_apikey"):
         cfg_file.pop(k, None)
-    cfg_file.update({"telegram_bot_token": token, "telegram_chat_id": str(chat["id"])})
+    cfg_file.update({"telegram_bot_token": token, "telegram_chat_id": str(chat["id"]),
+                     "owner_id": str(chat["id"])})
 
     print("\nWhich QFX is your favourite? It gets the 🚨 alert. (Change it later with `cinema <ID>`.)")
     for i, n in CINEMAS.items():

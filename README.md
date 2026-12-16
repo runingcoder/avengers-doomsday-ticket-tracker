@@ -132,6 +132,21 @@ python3 qfx_watch.py cinema             # list all cinema IDs
 
 With no favourite set, you're alerted for every QFX the same way.
 
+## Alerts in a Telegram group
+
+Want the whole squad to get the ping?
+
+1. Add your bot to the group.
+2. As the person who ran `setup`, send **/watchhere** in the group. Alerts now go there.
+3. Anyone in the group can use **/cinema**, **/status** and the **✅ Got it** button. The first
+   person to tap "Got it" stops the reminders for everyone.
+
+Send **/watchhere** in your private chat with the bot to move alerts back. Only the person who set
+up the bot can move alerts, so group members can't redirect them.
+
+> In groups, Telegram only shows the bot commands and button taps, not normal messages. So use the
+> **Got it** button there rather than replying "ok".
+
 ## Watching a different movie
 
 Edit `~/.qfx-watch/config.json` and add `title_match`, a case-insensitive part of the movie title:
