@@ -1,0 +1,44 @@
+# Runs the tracker on GitHub's servers every ~5 minutes, so it works with your laptop off.
+# Needs two repository secrets: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
+# Note: GitHub often runs scheduled jobs a few minutes late.
+name: Doomsday tracker
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: tracker
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'runingcoder/avengers-doomsday-ticket-tracker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore state (acknowledgements, favourites)
+        uses: actions/cache/restore@v4
+        with:
+          path: .state
+          key: tracker-state-${{ github.run_id }}
+          restore-keys: tracker-state-
+
+      - name: Check QFX and answer Telegram
+        env:
+          QFX_WATCH_HOME: .state
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_OWNER_ID: ${{ secrets.TELEGRAM_OWNER_ID }}
+          QFX_CINEMAS: ${{ vars.QFX_CINEMAS || '5,2,1' }}
+        run: python3 qfx_watch.py
+
+      - name: Save state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .state
+          key: tracker-state-${{ github.run_id }}
