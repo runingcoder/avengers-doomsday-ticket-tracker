@@ -2,7 +2,9 @@
 """Watch QFX Cinemas for Avengers: Doomsday ticket booking and nag until acknowledged.
 
 Usage:
-  qfx_watch.py            run one check (launchd runs this every 5 minutes)
+  qfx_watch.py            run once: answer Telegram, and check QFX if 5 min have passed
+                          (schedule it every minute; QFX is still only checked every 5)
+  qfx_watch.py loop       stay running and reply to Telegram instantly (recommended)
   qfx_watch.py setup      connect your Telegram bot (asks for the @BotFather token)
   qfx_watch.py ack        acknowledge the cinemas that are open right now
                           (or tap "Got it" / reply "ok" to the Telegram alert)
@@ -37,6 +39,7 @@ DEFAULT_CONFIG = {
     "telegram_bot_token": "",             # from @BotFather
     "telegram_chat_id": "",               # filled in by `qfx_watch.py setup`
     "error_alert_after_failures": 6,      # 6 x 5 min = 30 min of API failures
+    "check_every_seconds": 290,           # QFX check interval (~5 min)
 }
 
 CINEMAS = {
@@ -159,7 +162,8 @@ def tg(cfg, method, **params):
     ).encode()
     url = f"https://api.telegram.org/bot{token}/{method}"
     try:
-        with urllib.request.urlopen(url, data=data, timeout=40) as r:
+        wait = int(params.get("timeout", 0) or 0) + 20   # long-poll needs a longer HTTP timeout
+        with urllib.request.urlopen(url, data=data, timeout=wait) as r:
             res = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         res = json.loads(e.read().decode("utf-8", "replace") or "{}")
@@ -172,7 +176,7 @@ def telegram_ready(cfg):
     return bool(cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"))
 
 
-def telegram(cfg, text, ack_button=False):
+def telegram(cfg, text, ack_button=False, markup=None):
     if not telegram_ready(cfg):
         log("Telegram not configured: run `python3 ~/.qfx-watch/qfx_watch.py setup`")
         return False
@@ -183,6 +187,8 @@ def telegram(cfg, text, ack_button=False):
             {"text": "✅ Got it, stop reminding", "callback_data": "ack"},
             {"text": "🎟️ Open QFX", "url": BOOKING_URL},
         ]]}
+    if markup:
+        params["reply_markup"] = markup
     try:
         tg(cfg, "sendMessage", **params)
         log("Telegram sent")
@@ -192,12 +198,121 @@ def telegram(cfg, text, ack_button=False):
         return False
 
 
-def telegram_ack_requested(cfg, state):
-    """Read new bot updates; True if the user tapped 'Got it' or replied an ack word."""
+BOT_COMMANDS = [
+    {"command": "cinema", "description": "Choose your favourite QFX cinema"},
+    {"command": "status", "description": "Is booking open right now?"},
+    {"command": "help", "description": "What this bot does"},
+]
+HELP_TEXT = (
+    "🎟️ I watch QFX and ping you the moment Avengers: Doomsday booking opens.\n\n"
+    "/cinema - pick your favourite QFX (it gets the 🚨 alert)\n"
+    "/status - is booking open right now?\n\n"
+    "When an alert comes, tap \"Got it\" (or reply \"ok\") to stop the reminders."
+)
+
+
+def update_config(cfg, **changes):
+    cfg_file = load_json(CONFIG_PATH, {})
+    cfg_file.update(changes)
+    save_json(CONFIG_PATH, cfg_file)
+    cfg.update(changes)
+
+
+def cinema_menu(cfg):
+    prio, only = cfg["priority_cinemas"], cfg.get("only_priority")
+    rows, row = [], []
+    for cid, name in CINEMAS.items():
+        row.append({"text": ("⭐ " if cid in prio else "") + name, "callback_data": f"cin:{cid}"})
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    rows.append([
+        {"text": "🔕 Only favourites" if only else "🔔 All cinemas", "callback_data": "only"},
+        {"text": "✖ Clear favourites", "callback_data": "cin:none"},
+    ])
+    fav = ", ".join(prio.values()) or "none"
+    alerts = "only your favourites" if only else "every QFX cinema"
+    text = (f"⭐ Favourite: {fav}\n🔔 Alerts for: {alerts}\n\n"
+            "Tap a cinema to add/remove it. The bottom-left button switches between "
+            "all cinemas and favourites only.")
+    return text, {"inline_keyboard": rows}
+
+
+def status_text(cfg, state):
+    fav = ", ".join(cfg["priority_cinemas"].values()) or "none"
+    try:
+        open_cinemas, dates, title = check(cfg)
+    except Exception as e:  # noqa: BLE001
+        return f"⚠️ Couldn't reach QFX right now: {e}"
+    if not open_cinemas:
+        head = f"⏳ {title}: not bookable yet."
+    else:
+        head = f"🎟️ {title} is OPEN at {len(open_cinemas)} cinema(s)."
+        prio_open = [n for c, n in open_cinemas.items() if c in cfg["priority_cinemas"]]
+        if prio_open:
+            head += "\n⭐ Including " + ", ".join(prio_open) + "!"
+        if dates:
+            head += "\nDates: " + ", ".join(dates)
+    return f"{head}\n\nFavourite: {fav}\nLast scheduled check: {state.get('last_check', 'never')}"
+
+
+def handle_callback(cfg, cb):
+    data, note = cb.get("data", ""), None
+    if data == "ack":
+        note = "Acknowledged ✅"
+    elif data.startswith("cin:"):
+        cid = data[4:]
+        prio = dict(cfg["priority_cinemas"])
+        if cid == "none":
+            prio = {}
+            note = "Favourites cleared"
+        elif cid in prio:
+            prio.pop(cid)
+            note = f"Removed {CINEMAS.get(cid, cid)}"
+        elif cid in CINEMAS:
+            prio[cid] = CINEMAS[cid]
+            note = f"⭐ {CINEMAS[cid]} added"
+        changes = {"priority_cinemas": prio}
+        if not prio:
+            changes["only_priority"] = False
+        update_config(cfg, **changes)
+    elif data == "only":
+        if not cfg["priority_cinemas"]:
+            note = "Pick a favourite cinema first"
+        else:
+            update_config(cfg, only_priority=not cfg.get("only_priority"))
+            note = ("Only your favourites will alert" if cfg["only_priority"]
+                    else "Every QFX cinema will alert")
+    if data != "ack" and note and "first" not in note:
+        text, markup = cinema_menu(cfg)
+        m = cb.get("message", {})
+        try:
+            tg(cfg, "editMessageText", chat_id=m["chat"]["id"], message_id=m["message_id"],
+               text=text, reply_markup=markup)
+        except Exception as e:  # noqa: BLE001
+            log(f"Couldn't update cinema menu: {e}")
+        log(f"Telegram: {note}")
+    try:
+        tg(cfg, "answerCallbackQuery", callback_query_id=cb["id"], text=note or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return data == "ack"
+
+
+def process_telegram(cfg, state, wait=0):
+    """Answer bot commands and buttons. Returns True if the user acknowledged an alert."""
     if not telegram_ready(cfg):
         return False
+    if state.get("menu_version") != 1:
+        try:
+            tg(cfg, "setMyCommands", commands=BOT_COMMANDS)
+            state["menu_version"] = 1
+        except Exception as e:  # noqa: BLE001
+            log(f"Couldn't set bot menu: {e}")
     try:
-        updates = tg(cfg, "getUpdates", offset=state.get("tg_offset", 0), timeout=0)
+        updates = tg(cfg, "getUpdates", offset=state.get("tg_offset", 0), timeout=int(wait))
     except Exception as e:  # noqa: BLE001
         log(f"Telegram getUpdates failed: {e}")
         return False
@@ -207,14 +322,21 @@ def telegram_ack_requested(cfg, state):
         state["tg_offset"] = u["update_id"] + 1
         cb = u.get("callback_query")
         if cb and str(cb.get("message", {}).get("chat", {}).get("id")) == me:
-            want = want or cb.get("data") == "ack"
-            try:
-                tg(cfg, "answerCallbackQuery", callback_query_id=cb["id"], text="Acknowledged ✅")
-            except Exception:  # noqa: BLE001
-                pass
+            want = handle_callback(cfg, cb) or want
         msg = u.get("message") or {}
-        if str(msg.get("chat", {}).get("id")) == me:
-            want = want or str(msg.get("text", "")).strip().lower() in ACK_WORDS
+        if str(msg.get("chat", {}).get("id")) != me:
+            continue
+        text = str(msg.get("text", "")).strip()
+        cmd = text.split()[0].split("@")[0].lower() if text else ""
+        if cmd == "/cinema":
+            t, markup = cinema_menu(cfg)
+            telegram(cfg, t, markup=markup)
+        elif cmd == "/status":
+            telegram(cfg, status_text(cfg, state))
+        elif cmd in ("/help", "/start"):
+            telegram(cfg, HELP_TEXT)
+        elif text.lower() in ACK_WORDS:
+            want = True
     return want
 
 
@@ -254,9 +376,23 @@ def ack_cinemas(state, open_cinemas):
 
 # ---------------------------------------------------------------- commands
 
-def cmd_run(cfg):
+def cmd_run(cfg, wait=0):
     state = load_json(STATE_PATH, {"acked": [], "failures": 0, "error_alerted": False})
-    ack_wanted = telegram_ack_requested(cfg, state)
+    ack_wanted = process_telegram(cfg, state, wait)
+
+    # Telegram is answered every run (every minute); QFX is only checked every ~5 minutes.
+    if time.time() - state.get("last_qfx_ts", 0) < cfg["check_every_seconds"]:
+        if ack_wanted:
+            last = state.get("last_open") or {}
+            if last:
+                ack_cinemas(state, last)
+                telegram(cfg, "✅ Acknowledged: " + ", ".join(last.values())
+                         + "\nI'll only ping you again if a new cinema opens. Enjoy! 🍿")
+            else:
+                telegram(cfg, "Nothing is open yet, still watching. 👀")
+        save_json(STATE_PATH, state)
+        return
+    state["last_qfx_ts"] = time.time()
     try:
         open_cinemas, dates, title = check(cfg)
     except Exception as e:  # noqa: BLE001
@@ -279,7 +415,7 @@ def cmd_run(cfg):
             telegram(cfg, "✅ Acknowledged: " + ", ".join(open_cinemas.values())
                      + "\nI'll only ping you again if a new cinema opens. Enjoy! 🍿")
         else:
-            telegram(cfg, "Nothing is open yet, still watching every 5 minutes. 👀")
+            telegram(cfg, "Nothing is open yet, still watching. 👀")
 
     if not open_cinemas:
         log(f"{title}: not bookable yet")
@@ -304,6 +440,24 @@ def cmd_run(cfg):
     log(f"ALERT: {t} | unacknowledged: {[open_cinemas[c] for c in new_ids]}")
     alert(cfg, t, body, ack_button=True)
     save_json(STATE_PATH, state)
+
+
+def cmd_loop():
+    """Stay running: answer Telegram instantly (long polling), check QFX every ~5 minutes."""
+    log("Loop started: replying to Telegram instantly, checking QFX every ~5 minutes")
+    while True:
+        cfg = load_config()                      # pick up /cinema and `cinema` changes
+        if not telegram_ready(cfg):
+            cmd_run(cfg)
+            time.sleep(cfg["check_every_seconds"])
+            continue
+        state = load_json(STATE_PATH, {})
+        due_in = cfg["check_every_seconds"] - (time.time() - state.get("last_qfx_ts", 0))
+        try:
+            cmd_run(cfg, wait=max(1, min(50, due_in)))
+        except Exception as e:  # noqa: BLE001  (network drop, laptop waking up, ...)
+            log(f"Loop error, retrying in 10s: {e}")
+            time.sleep(10)
 
 
 def cmd_setup(cfg):
@@ -349,7 +503,8 @@ def cmd_setup(cfg):
     fav = ", ".join(cfg["priority_cinemas"].values())
     telegram(cfg, "✅ QFX watcher connected! I'll ping you here the moment "
                   "Avengers: Doomsday booking opens on QFX"
-                  + (f" ({fav} flagged 🚨)." if fav else "."))
+                  + (f" ({fav} flagged 🚨)." if fav else ".")
+                  + "\n\nTry /cinema to change your favourite, or /status.")
 
 
 def cmd_ack(cfg):
@@ -403,7 +558,9 @@ def main():
     os.makedirs(HOME, exist_ok=True)
     cfg = load_config()
     cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
-    if cmd == "run":
+    if cmd == "loop":
+        cmd_loop()
+    elif cmd == "run":
         cmd_run(cfg)
     elif cmd == "setup":
         cmd_setup(cfg)

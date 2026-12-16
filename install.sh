@@ -26,8 +26,9 @@ cat > "$PLIST" <<PLISTEOF
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>$PY</string><string>$DEST/qfx_watch.py</string></array>
-  <key>StartInterval</key><integer>300</integer>
+  <array><string>$PY</string><string>$DEST/qfx_watch.py</string><string>loop</string></array>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>30</integer>
   <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>$DEST/watch.log</string>
   <key>StandardErrorPath</key><string>$DEST/watch.log</string>
@@ -37,4 +38,4 @@ PLISTEOF
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo "Installed. Checking every 5 minutes. Log: $DEST/watch.log"
+echo "Installed. Replies to Telegram instantly, checks QFX every 5 minutes. Log: $DEST/watch.log"

@@ -31,7 +31,8 @@ All you need is **Telegram** and **Python 3** (it works on any computer).
    ```
 3. Paste the token when it asks, then open your new bot in Telegram and press **START**.
    It then asks for your **favourite QFX** (e.g. `2` for Civil Mall), and you get a "connected" message.
-4. Make it check every 5 minutes with one command from [Run it every 5 minutes](#run-it-every-5-minutes) below.
+4. Start it with one command from [Start it](#start-it) below.
+5. In Telegram, send your bot **/cinema** to pick or change your favourite QFX any time.
 
 > **Using an AI coding agent** (Claude Code, Cursor, etc.)? Just ask it to read this README and
 > set it up for you. You'll still need to create the bot and paste the token yourself.
@@ -53,24 +54,41 @@ All you need is **Telegram** and **Python 3** (it works on any computer).
 - A Telegram account
 - A computer that's on. It only checks while the computer is awake.
 
-## Run it every 5 minutes
+## Start it
 
-Run this from inside the repo folder, after `setup` has connected your bot. Tip: clone the repo
-into your home folder rather than Desktop or Documents, which some systems block scheduled jobs from reading.
+Run this from inside the repo folder, after `setup` has connected your bot. It keeps running, replies
+to your Telegram commands instantly, and checks QFX every 5 minutes.
 
-**macOS / Linux** (cron)
+**macOS / Linux**
 
 ```bash
-(crontab -l 2>/dev/null; echo "*/5 * * * * python3 $PWD/qfx_watch.py >> $HOME/.qfx-watch/watch.log 2>&1") | crontab -
+nohup python3 qfx_watch.py loop >> ~/.qfx-watch/watch.log 2>&1 &
 ```
 
-**Windows** (Task Scheduler, in Command Prompt)
+**Windows** (Command Prompt)
 
 ```bat
-schtasks /Create /SC MINUTE /MO 5 /TN "QFX Doomsday Watch" /TR "pythonw \"%CD%\qfx_watch.py\""
+start "" pythonw qfx_watch.py loop
 ```
 
-`pythonw` runs it without popping up a window every 5 minutes.
+That's enough for a release that's a few days away. It stops if you restart the computer, so just
+run it again after a reboot.
+
+**Want it to survive reboots?** Schedule a run every minute instead. The bot then takes up to a
+minute to reply, but you never have to restart it:
+
+```bash
+# macOS / Linux (cron)
+(crontab -l 2>/dev/null; echo "* * * * * python3 $PWD/qfx_watch.py >> $HOME/.qfx-watch/watch.log 2>&1") | crontab -
+```
+
+```bat
+:: Windows (Task Scheduler)
+schtasks /Create /SC MINUTE /MO 1 /TN "QFX Doomsday Watch" /TR "pythonw \"%CD%\qfx_watch.py\""
+```
+
+Tip: clone the repo into your home folder rather than Desktop or Documents, which some systems block
+scheduled jobs from reading.
 
 **Test it** (any system)
 
@@ -86,7 +104,8 @@ in this repo.
 
 | Command | What it does |
 |---|---|
-| `qfx_watch.py` | One check (this is what runs every 5 minutes) |
+| `qfx_watch.py loop` | Keep running: instant Telegram replies, QFX checked every 5 minutes |
+| `qfx_watch.py` | One run: answers Telegram, checks QFX if 5 minutes have passed (for cron) |
 | `qfx_watch.py setup` | Connect or reconnect your Telegram bot |
 | `qfx_watch.py status` | Show whether booking is open and where |
 | `qfx_watch.py test` | Send a test Telegram alert |
@@ -98,7 +117,11 @@ To acknowledge, tap **✅ Got it** on the alert, or reply `ok` to the bot. Ackno
 
 ## Choosing your cinema
 
-`setup` asks for your favourite QFX, but you can change it any time:
+The easiest way is to send your bot **/cinema** in Telegram. You get a button for every QFX: tap to
+add or remove a favourite (⭐), and use the bottom button to switch between alerts from
+**all cinemas** and **favourites only**. Send **/status** to see if booking is open right now.
+
+Or from the terminal:
 
 ```bash
 python3 qfx_watch.py cinema 2           # Civil Mall gets the 🚨 alert; other cinemas still ping you
@@ -133,11 +156,12 @@ QFX cinema IDs:
 | 9 | Jalma | 22 | Guna Cinema |
 | 10 | One Stop Mall | | |
 
-## Logs and uninstalling
+## Logs and stopping
 
 - The log is `~/.qfx-watch/watch.log` (macOS / Linux).
-- **macOS / Linux:** stop it with `crontab -e` and delete the `qfx_watch.py` line.
-- **Windows:** stop it with `schtasks /Delete /TN "QFX Doomsday Watch" /F`.
+- **Stop `loop`:** macOS / Linux `pkill -f "qfx_watch.py loop"`. On Windows, end the `pythonw.exe` task in Task Manager.
+- **Stop the scheduled version:** macOS / Linux `crontab -e` and delete the `qfx_watch.py` line.
+  Windows `schtasks /Delete /TN "QFX Doomsday Watch" /F`.
 - To remove everything, also delete the `.qfx-watch` folder in your home directory.
 
 ## Notes
